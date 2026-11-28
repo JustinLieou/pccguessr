@@ -761,6 +761,14 @@ grant execute on function private.email_domain_allowed(text) to supabase_auth_ad
 create or replace function private.enforce_email_domain() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
+  -- On UPDATE only re-check when the email or pending email actually changes.
+  -- (Done here, not in a trigger WHEN clause: auth.users has generated columns,
+  -- and Postgres forbids whole-row NEW references in BEFORE-trigger WHEN clauses.)
+  if tg_op = 'UPDATE'
+     and new.email is not distinct from old.email
+     and (to_jsonb(new) ->> 'email_change') is not distinct from (to_jsonb(old) ->> 'email_change') then
+    return new;
+  end if;
   if not private.email_domain_allowed(new.email) then
     raise exception 'Only PCC email addresses can sign up.' using errcode = '42501';
   end if;
@@ -788,9 +796,7 @@ create trigger pccg_before_insert_domain before insert on auth.users
 
 drop trigger if exists pccg_before_update_email_domain on auth.users;
 create trigger pccg_before_update_email_domain before update of email, email_change on auth.users
-  for each row when (new.email is distinct from old.email
-                     or to_jsonb(new) ->> 'email_change' is distinct from to_jsonb(old) ->> 'email_change')
-  execute function private.enforce_email_domain();
+  for each row execute function private.enforce_email_domain();
 
 drop trigger if exists pccg_after_insert_profile on auth.users;
 create trigger pccg_after_insert_profile after insert on auth.users
